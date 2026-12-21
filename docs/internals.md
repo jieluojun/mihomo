@@ -109,7 +109,7 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 | 通道 | 触发方式 | `VERSION` | 产物 |
 | --- | --- | --- | --- |
 | 正式版 | 手动运行 Build 把 `channel` 选成 `release`（版本号自动推导），或推 `v*` 标签 | 取标签 / 上游正式版 + `-zero` | GitHub Release（deb / rpm / pkg.tar.zst / zip + `checksums.txt` + `version.txt` + `toolchain.tar.gz` + `vendor.tar.gz`）、ghcr `:<版本>` 与 `:latest` |
-| 滚动预发布 | 手动运行 Build 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf` | 覆盖 `Prerelease-Alpha`、ghcr `:Alpha` |
+| 滚动预发布 | 手动运行 Build 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf-zero` | 覆盖 `Prerelease-Alpha`、ghcr `:Alpha` |
 | 日常推送 | 推分支 | 同上 | 只有 `Build Android ARM64` 跑，产物留在 workflow artifact，不发 Release |
 
 - 版本号在 `prepare` job 里算一次，`build` 的矩阵 job、`Upload-Release` 与 `Docker` 都从它的 outputs 取，避免 50 个 job 各自去查上游时正好跨了一个新版本、产物名和 Release 标签对不上。
@@ -117,7 +117,8 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 - 手动触发只有一个 `channel` choice 输入（默认 `alpha`），正式版号不手填：`release` 时取上游 `releases/latest` 拼上 `-zero`。该标签已存在时 `prepare` 直接失败（要重发就先删 Release + 标签，要发别的号就手动推 `v*` 标签），既不重复发版也不会误发。
 - 包版本（fpm 的 `-v`）：正式版取标签名去掉前导 `v`；滚动版取直接上游最新**正式版**内核的号（`liuran001/mihomo` 的 `releases/latest`，取不到才退回 `MetaCubeX/mihomo`）并把末位加一，保证排在已发布的上游内核之上，不会被包管理器判定为降级。
 - 发布说明优先读 `.github/release/notes/<version>.md`；没有该文件才用 `.github/genReleaseNote.sh` 按上一个 `v*` 标签生成（推标签触发时 `git describe` 会排除当前标签，否则会拿到自己）。上游的 Upload-Release 已经不再 force-push `Alpha→Meta`，本仓库同样没有 `Meta` 分支，只在 Alpha 上发布。
-- 正式版标签必须以 `-zero` 结尾（`channel=release` 走自动推导时天然满足，手动推的标签不带会在 `prepare` 里给 warning）：`constant/version.go` 会把编译进去的版本号规整成以 `-zero` 结尾，而 `version.txt` 写的是 `VERSION`，两者不一致时 `POST /upgrade` 永远比不出「已是最新」，会反复重装同一个包。滚动版目前仍有这个差一截的现象（`alpha-smart-<sha>-ebpf` 对 `...-ebpf-zero`），只是滚动版走 alpha 通道，重复下载的是同一个文件，不影响可用性。
+- 版本号必须以 `-zero` 结尾：`constant/version.go` 的 `init()` 会把编译进去的版本规整成以 `-zero` 收尾，而 `version.txt`、产物文件名都取自 `VERSION`，`POST /upgrade` 又是拿 `version.txt` 去拼下载文件名的（`docker/file-name.sh` 同理）。三者不同源时自更新永远比不出「已是最新」，会反复重装同一个包。所以 `build.yml`、`Makefile`、`androidarm64.yml` 里的 `alpha-smart-<短哈希>-ebpf` 都写成带 `-zero` 结尾，正式版号则是「上游正式版 + `-zero`」（`channel=release` 自动推导时天然满足）。手动推的标签不带 `-zero` 时 `prepare` 会给 warning，让发布者自己决定。
+  副作用：滚动版的 deb/rpm 版本从 `1.19.36.alpha.smart-<sha>-ebpf-smart` 变成 `...-ebpf-zero-smart`，按 dpkg 的比较规则 `-` 排在字母前，仍然高于旧包，不会被判降级。
 - 编译标签：发布产物在 Linux / Android 上带 `with_ebpf`，`Makefile` 的 `BUILDTAGS` 与 `build.yml` 一致（eBPF 实现全部在 `with_ebpf && (linux || android)` 之下，别的平台加不加这个标签拿到的都是同一份 stub），所以本地 `make releases` 不会再漏掉 eBPF 入站。
 - 同步上游之后要检查 `component/updater/update_core.go` 的通道常量：`androidarm64.yml` 里原来那句 `sed`（把下载链接改到别的仓库）已经换成断言，跑构建时通道若被换回上游就会直接失败。
 

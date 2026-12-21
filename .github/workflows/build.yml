@@ -129,7 +129,11 @@ jobs:
             PACKAGE_VERSION="${VERSION#v}"
             OUT_CHANNEL=release
           else
-            VERSION="alpha-smart-$(git rev-parse --short HEAD)-ebpf"
+            # 滚动版同样带上 -zero：constant/version.go 的 init 会把内核自报版本补成
+            # -zero 结尾，而 version.txt 与产物文件名都取自 VERSION，updater 又是拿
+            # version.txt 去拼下载文件名的（docker/file-name.sh 同理）。三者必须同源，
+            # 否则 POST /upgrade 永远比不出「已是最新」，还会反复重装同一个包。
+            VERSION="alpha-smart-$(git rev-parse --short HEAD)-ebpf-zero"
             VERSION="${VERSION//\//-}"
             # 递增上游正式版号的末位，保证包版本仍排在已发布的上游内核之上，
             # 不会被包管理器判定为降级。

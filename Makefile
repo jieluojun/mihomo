@@ -7,7 +7,8 @@ HEAD_TAG=$(shell git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null
 ifneq ($(HEAD_TAG),)
 VERSION=$(HEAD_TAG)
 else ifeq ($(BRANCH),Alpha)
-VERSION=alpha-smart-$(shell git rev-parse --short HEAD)-ebpf
+# -zero 与 constant/version.go 里 init() 补出来的自报版本保持一致
+VERSION=alpha-smart-$(shell git rev-parse --short HEAD)-ebpf-zero
 else ifeq ($(BRANCH),Beta)
 VERSION=beta-$(shell git rev-parse --short HEAD)
 else ifeq ($(BRANCH),)

@@ -360,7 +360,7 @@ CGO_ENABLED=0 GOARCH=amd64 \
 | 通道 | 触发方式 | 版本号 |
 | --- | --- | --- |
 | **正式版** | 手动运行 `Build` 把 `channel` 选成 `release`（版本号自动取上游最新正式版 + `-zero`，不用手填），或直接推一个 `v*` 标签 | `v1.19.35-baka.1-zero` 这样与上游同号、带本仓库标识的号；产物名、包版本与 `version.txt` 全部一致 |
-| **滚动预发布** | 手动运行 `Build` 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf`，覆盖 `Prerelease-Alpha` |
+| **滚动预发布** | 手动运行 `Build` 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf-zero`，覆盖 `Prerelease-Alpha` |
 
 手动触发只有一个通道选项：正式版号由 workflow 现查上游最新正式版推导，填不出也填不了。要发别的号（跳号、重发同一版）就走推标签那条路，`v*` 标签同样会触发完整发布流程。
 

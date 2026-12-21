@@ -102,7 +102,8 @@ jobs:
         if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
           VERSION="${GITHUB_REF_NAME}"
         else
-          VERSION="alpha-smart-${SHORT_HASH}-ebpf"
+          # 带 -zero，和 constant/version.go 补出来的自报版本一致（见 build.yml 的 prepare）
+          VERSION="alpha-smart-${SHORT_HASH}-ebpf-zero"
         fi
         VERSION="${VERSION//\//-}"
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
