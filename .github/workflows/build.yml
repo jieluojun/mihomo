@@ -1,15 +1,24 @@
 name: Build
 on:
   # 与上游（liuran001/mihomo）一致的两条发布通道，细节见 docs/internals.md「构建与发布」：
-  #   正式版：推一个 v* 标签，或手动触发并填写 version。本仓库的版本号在上游正式版
-  #           后面带 -zero，例如 v1.19.35-baka.1-zero。全平台构建 → 建 Release → 推镜像。
-  #           上游 4174f46 之后已经没有 force-push Alpha→Meta 这一步，本仓库也没有 Meta 分支。
-  #   滚动预发布：手动触发不填 version，与上游推送 Alpha 等价，更新 Prerelease-Alpha。
+  #   正式版（channel=release）：推一个 v* 标签，或手动触发时把 channel 选成 release 并填写
+  #           version。本仓库的版本号在上游正式版后面带 -zero，例如 v1.19.35-baka.1-zero。
+  #           全平台构建 → 建 Release → 推镜像。上游 4174f46 之后已经没有 force-push
+  #           Alpha→Meta 这一步，本仓库也没有 Meta 分支。
+  #   滚动预发布（channel=alpha，默认）：与上游推送 Alpha 等价，构建并覆盖 Prerelease-Alpha。
+  # 手动触发时必须显式选通道，version 填了但没选 release 会直接失败，避免误发正式版。
   # 日常分支推送只跑 Build Android ARM64，避免每次同步上游都吃掉几十分钟 Actions。
   workflow_dispatch:
     inputs:
+      channel:
+        type: choice
+        description: "构建通道：alpha = 滚动预发布版（覆盖 Prerelease-Alpha）；release = 正式版（必须填 version）"
+        default: alpha
+        options:
+          - alpha
+          - release
       version:
-        description: "Tag version to release（留空则更新 Prerelease-Alpha 滚动预发布版，与上游推送 Alpha 一致；正式版带 -zero，如 v1.19.35-baka.1-zero）"
+        description: "正式版版本号（仅 channel=release 时必填，带本仓库的 -zero 后缀，如 v1.19.35-baka.1-zero）"
         required: false
   push:
     tags:
@@ -93,6 +102,40 @@ jobs:
           - { goos: windows, goarch: amd64, goamd64: v3, output: amd64-v3-go125, goversion: '1.25' }
 
     steps:
+    - name: Check inputs
+      # 放在第一步：通道选错时几秒钟就失败，不用等 50 个 job 各自装完 Go。
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        CHANNEL: ${{ github.event.inputs.channel }}
+        INPUT_VERSION: ${{ github.event.inputs.version }}
+      run: |
+        set -euo pipefail
+        if [ "${EVENT_NAME}" != "workflow_dispatch" ]; then exit 0; fi
+        case "${CHANNEL}" in
+          alpha)
+            if [ -n "${INPUT_VERSION}" ]; then
+              echo "::error::channel=alpha 会忽略 version。要发正式版请把 channel 选成 release；构建滚动版请把 version 留空。"
+              exit 1
+            fi
+            ;;
+          release)
+            if [ -z "${INPUT_VERSION}" ]; then
+              SUGGEST="$(curl -s "https://api.github.com/repos/liuran001/mihomo/releases/latest" | jq -r '.tag_name // empty' || true)"
+              echo "::error::channel=release 必须填写 version${SUGGEST:+（直接上游最新正式版是 ${SUGGEST}，本仓库填 ${SUGGEST}-zero）}"
+              exit 1
+            fi
+            case "${INPUT_VERSION}" in
+              v[0-9]*) : ;;
+              *) echo "::error::version 要形如 v1.2.3(-suffix)-zero，收到 ${INPUT_VERSION}"; exit 1 ;;
+            esac
+            ;;
+          *)
+            echo "::error::unknown channel: ${CHANNEL}"
+            exit 1
+            ;;
+        esac
+      shell: bash
+
     - uses: actions/checkout@v6
 
     - name: Set up Go
@@ -123,14 +166,22 @@ jobs:
       run: go env
 
     - name: Set variables
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        CHANNEL: ${{ github.event.inputs.channel }}
+        INPUT_VERSION: ${{ github.event.inputs.version }}
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
       run: |
-        # 版本来源与上游 build.yml 一致：手动触发时填写 version，或直接推 v* 标签
+        # 正式版有两种来源：手动触发选 channel=release（版本号取 version），或直接推 v* 标签
         # （本仓库的正式版在上游版本号后带 -zero，如 v1.19.35-baka.1-zero）。
         # 走正式版时 VERSION / PackageVersion 全部取自标签，产物文件名、version.txt
         # 和内核自报版本（constant.Version）三者一致，POST /upgrade 才认得出“已是最新”。
-        RELEASE_VERSION="${{ github.event.inputs.version }}"
-        if [ -z "${RELEASE_VERSION}" ] && [ "${{ github.ref_type }}" = "tag" ]; then
-          RELEASE_VERSION="${{ github.ref_name }}"
+        RELEASE_VERSION=""
+        if [ "${EVENT_NAME}" = "workflow_dispatch" ] && [ "${CHANNEL}" = "release" ]; then
+          RELEASE_VERSION="${INPUT_VERSION}"
+        elif [ "${EVENT_NAME}" = "push" ] && [ "${REF_TYPE}" = "tag" ]; then
+          RELEASE_VERSION="${REF_NAME}"
         fi
 
         if [ -n "${RELEASE_VERSION}" ]; then
@@ -294,7 +345,7 @@ jobs:
 
   Upload-Prerelease:
     permissions: write-all
-    if: ${{ github.ref_type == 'branch' && github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') }}
+    if: ${{ github.ref_type == 'branch' && github.event_name != 'pull_request' && !(github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') }}
     needs: [build]
     runs-on: ubuntu-latest
     steps:
@@ -359,11 +410,11 @@ jobs:
 
   Upload-Release:
     permissions: write-all
-    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') || (github.event_name == 'push' && github.ref_type == 'tag') }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.channel == 'release') || (github.event_name == 'push' && github.ref_type == 'tag') }}
     needs: [build]
     runs-on: ubuntu-latest
     env:
-      CURRENTVERSION: ${{ github.event.inputs.version != '' && github.event.inputs.version || github.ref_name }}
+      CURRENTVERSION: ${{ github.event.inputs.channel == 'release' && github.event.inputs.version != '' && github.event.inputs.version || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -459,8 +510,8 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     env:
-      # 正式版镜像跟着 v* 标签走：手动触发填 version 或直接推标签都算正式版。
-      RELEASE_VERSION: ${{ github.event.inputs.version != '' && github.event.inputs.version || (github.ref_type == 'tag' && github.ref_name || '') }}
+      # 正式版镜像跟着正式版构建走：手动触发选 channel=release，或推 v* 标签。
+      RELEASE_VERSION: ${{ (github.event.inputs.channel == 'release' && github.event.inputs.version != '' && github.event.inputs.version) || (github.ref_type == 'tag' && github.ref_name || '') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6

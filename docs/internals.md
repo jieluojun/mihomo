@@ -108,10 +108,11 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 
 | 通道 | 触发方式 | `VERSION` | 产物 |
 | --- | --- | --- | --- |
-| 正式版 | 推 `v*` 标签，或手动运行 Build 并填 `version`（如 `v1.19.35-baka.1-zero`） | 取标签名 | GitHub Release（deb / rpm / pkg.tar.zst / zip + `checksums.txt` + `version.txt` + `toolchain.tar.gz` + `vendor.tar.gz`）、ghcr `:<版本>` 与 `:latest` |
-| 滚动预发布 | 手动运行 Build 且不填 `version`（等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf` | 覆盖 `Prerelease-Alpha`、ghcr `:Alpha` |
+| 正式版 | 推 `v*` 标签，或手动运行 Build 把 `channel` 选成 `release` 并填 `version`（如 `v1.19.35-baka.1-zero`） | 取标签 / 所填 version | GitHub Release（deb / rpm / pkg.tar.zst / zip + `checksums.txt` + `version.txt` + `toolchain.tar.gz` + `vendor.tar.gz`）、ghcr `:<版本>` 与 `:latest` |
+| 滚动预发布 | 手动运行 Build 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf` | 覆盖 `Prerelease-Alpha`、ghcr `:Alpha` |
 | 日常推送 | 推分支 | 同上 | 只有 `Build Android ARM64` 跑，产物留在 workflow artifact，不发 Release |
 
+- 手动触发时通道是显式选择的（`channel` 为 choice，默认 `alpha`），不再靠 `version` 填没填推断；选错组合会在 `build` 的 `Check inputs` 第一步就失败，不会白跑 50 个 job。`release` 没填 `version` 时报错里会带上直接上游最新正式版本号，照抄加 `-zero` 即可。
 - 包版本（fpm 的 `-v`）：正式版取标签名去掉前导 `v`；滚动版取直接上游最新**正式版**内核的号（`liuran001/mihomo` 的 `releases/latest`，取不到才退回 `MetaCubeX/mihomo`）并把末位加一，保证排在已发布的上游内核之上，不会被包管理器判定为降级。
 - 发布说明优先读 `.github/release/notes/<version>.md`；没有该文件才用 `.github/genReleaseNote.sh` 按上一个 `v*` 标签生成（推标签触发时 `git describe` 会排除当前标签，否则会拿到自己）。上游的 Upload-Release 已经不再 force-push `Alpha→Meta`，本仓库同样没有 `Meta` 分支，只在 Alpha 上发布。
 - 正式版标签必须以 `-zero` 结尾：`constant/version.go` 会把编译进去的版本号规整成以 `-zero` 结尾，而 `version.txt` 写的是 `VERSION`，两者不一致时 `POST /upgrade` 永远比不出「已是最新」，会反复重装同一个包。滚动版目前仍有这个差一截的现象（`alpha-smart-<sha>-ebpf` 对 `...-ebpf-zero`），只是滚动版走 alpha 通道，重复下载的是同一个文件，不影响可用性。
@@ -120,7 +121,7 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 
 **发一个正式版的最小步骤：**
 
-1. 同步上游到本仓库 `Alpha`，确认上游那个 `v*-baka.N` 标签的提交已经并进来了。
+1. 同步上游到本仓库 `Alpha`，并确认要发的这个号对应的是哪个上游提交：上游的 `Alpha` 通常比它的正式版标签更新，直接合 `Alpha` 再发 `v<上游正式版>-zero` 的话，这个「正式版」里其实含着上游还没发出去的改动。要严格按号对应，就只 merge 到上游那个 `v*` 标签的提交（`git merge upstream/vX.Y.Z-baka.N`）再打本仓库的标签。
 2. 写好 `.github/release/notes/v<上游号>-zero.md`（没有该文件就退回按上一个 `v*` 标签生成，第一次发布时上一个标签还不存在，会直接失败）。
-3. `git tag v<上游号>-zero && git push origin v<上游号>-zero`（或在 Actions 里手动运行 Build 填 `version`，由 workflow 自己打标签）。
+3. `git tag v<上游号>-zero && git push origin v<上游号>-zero`（或在 Actions 里手动运行 Build，`channel` 选 `release` 并填同一个版本号，由 workflow 自己打标签）。
 4. 构建完成后核对：Release 里的 `version.txt`、`mihomo -v`、deb/rpm 的版本号三者一致；`checksums.txt` 覆盖全部产物。
