@@ -29,12 +29,12 @@ const (
 	// this customized core with an upstream binary from the external panel.
 	//
 	// Following upstream's release flow (liuran001 49d65c0), the release
-	// channel now tracks this repository's first *official* tag rather than
-	// the rolling Prerelease-Alpha, so a core installed from a v*-zero release
+	// channel tracks this repository's own *official* tags rather than the
+	// rolling Prerelease-Alpha, so a core installed from a v*-zero release
 	// upgrades to the next official one instead of being pulled back onto the
-	// rolling build. Until that tag exists releases/latest 404s -- ask for
-	// channel=alpha (or leave it auto, which picks alpha for "alpha-*"
-	// versions) until the first official release is out.
+	// rolling build. The first such tag (v1.19.35-baka.1-zero) is published,
+	// so releases/latest resolves; a rolling build ("alpha-*") is still routed
+	// to the alpha channel automatically by the check in UpdateCore.
 	baseReleaseURL    = "https://github.com/jieluojun/mihomo/releases/latest/download/"
 	versionReleaseURL = baseReleaseURL + "version.txt"
 	baseAlphaURL      = "https://github.com/jieluojun/mihomo/releases/download/Prerelease-Alpha/"

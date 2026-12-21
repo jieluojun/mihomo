@@ -98,7 +98,7 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 
 ## 其他
 
-**内核自更新指向本仓库。** `POST /upgrade` 的 release / alpha 两个通道都从本仓库取包：正式版走 `releases/latest`，滚动预发布走 `Prerelease-Alpha`，不会把带 cns / With-At 补丁的内核换成上游内核（用了新配置项的 config 也就不会换回内核后起不来）。auto 通道按版本号判断：`alpha-*` 开头走预发布，其余（`v1.19.35-baka.1-zero` 这类正式版）走 release。注意本仓库第一个正式版标签推出去之前 `releases/latest` 是 404，那时只能用 alpha 通道（滚动版默认就是）。
+**内核自更新指向本仓库。** `POST /upgrade` 的 release / alpha 两个通道都从本仓库取包：正式版走 `releases/latest`，滚动预发布走 `Prerelease-Alpha`，不会把带 cns / With-At 补丁的内核换成上游内核（用了新配置项的 config 也就不会换回内核后起不来）。auto 通道按版本号判断：`alpha-*` 开头走预发布，其余（`v1.19.35-baka.1-zero` 这类正式版）走 release。两个通道都已发布过内容：release 走首个正式版 `v1.19.35-baka.1-zero`，alpha 走 `Prerelease-Alpha`。因为 `VERSION` 也带 `-zero`，滚动版的 `version.txt` 与内核自报版本完全相同，`update_core.go:123` 的 `latestVersion == C.Version` 才成立，`POST /upgrade` 不会反复重装同一个包。
 
 **`cmd/tcclean`。** 通过 netlink 列出并清除指定网卡上 TC BPF filter 与 clsact qdisc 的小工具，用于 Android 上 `/system/bin/tc` 缺失、异常退出留下残留的场景。仅 Linux 可用。注意它是删除工具不是查看工具，Android 的 tethering offload 程序也挂在同一位置，误删会中断内核转发加速（netd 重启后会重建）。
 
