@@ -1,12 +1,15 @@
 name: Build
 on:
-  # 日常分支推送只跑 Build Android ARM64；全平台构建仅打 v* 标签或手动触发时运行。
-  # 手动触发不填 version：与上游推送 Alpha 一致，构建并更新 Prerelease-Alpha 滚动预发布版；
-  # 填写 version：走完整发布流程（force-push Alpha→Meta、打新标签、创建 Release）。
+  # 与上游（liuran001/mihomo）一致的两条发布通道，细节见 docs/internals.md「构建与发布」：
+  #   正式版：推一个 v* 标签，或手动触发并填写 version。本仓库的版本号在上游正式版
+  #           后面带 -zero，例如 v1.19.35-baka.1-zero。全平台构建 → 建 Release → 推镜像。
+  #           上游 4174f46 之后已经没有 force-push Alpha→Meta 这一步，本仓库也没有 Meta 分支。
+  #   滚动预发布：手动触发不填 version，与上游推送 Alpha 等价，更新 Prerelease-Alpha。
+  # 日常分支推送只跑 Build Android ARM64，避免每次同步上游都吃掉几十分钟 Actions。
   workflow_dispatch:
     inputs:
       version:
-        description: "Tag version to release（留空则更新 Prerelease-Alpha 滚动预发布版，与上游推送 Alpha 一致）"
+        description: "Tag version to release（留空则更新 Prerelease-Alpha 滚动预发布版，与上游推送 Alpha 一致；正式版带 -zero，如 v1.19.35-baka.1-zero）"
         required: false
   push:
     tags:
@@ -121,12 +124,29 @@ jobs:
 
     - name: Set variables
       run: |
-        VERSION="alpha-smart-$(git rev-parse --short HEAD)-ebpf"
-        VERSION="${VERSION//\//-}"
-        PackageVersion="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name' | sed 's/v//g' | awk -F '.' '{$NF = $NF + 1; print}' OFS='.').${VERSION/-/.}"
-        if [ -n "${{ github.event.inputs.version }}" ]; then
-          VERSION=${{ github.event.inputs.version }}
+        # 版本来源与上游 build.yml 一致：手动触发时填写 version，或直接推 v* 标签
+        # （本仓库的正式版在上游版本号后带 -zero，如 v1.19.35-baka.1-zero）。
+        # 走正式版时 VERSION / PackageVersion 全部取自标签，产物文件名、version.txt
+        # 和内核自报版本（constant.Version）三者一致，POST /upgrade 才认得出“已是最新”。
+        RELEASE_VERSION="${{ github.event.inputs.version }}"
+        if [ -z "${RELEASE_VERSION}" ] && [ "${{ github.ref_type }}" = "tag" ]; then
+          RELEASE_VERSION="${{ github.ref_name }}"
+        fi
+
+        if [ -n "${RELEASE_VERSION}" ]; then
+          VERSION="${RELEASE_VERSION}"
           PackageVersion="${VERSION#v}"
+        else
+          VERSION="alpha-smart-$(git rev-parse --short HEAD)-ebpf"
+          VERSION="${VERSION//\//-}"
+          # 滚动预发布的包版本以直接上游最新的**正式版**内核为基准（上游已发布
+          # v1.19.35-baka.1），取不到时才退回 MetaCubeX；递增末位，保证包版本仍排在
+          # 上游正式版之上，不会被包管理器判定为降级。
+          BaseTag="$(curl -s "https://api.github.com/repos/liuran001/mihomo/releases/latest" | jq -r '.tag_name // empty')"
+          if [ -z "${BaseTag}" ]; then
+            BaseTag="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name')"
+          fi
+          PackageVersion="$(printf '%s' "${BaseTag}" | sed 's/^v//; s/-.*$//' | awk -F '.' '{$NF = $NF + 1; print}' OFS='.').${VERSION/-/.}"
         fi
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "PackageVersion=${PackageVersion}-smart" >> $GITHUB_ENV
@@ -339,11 +359,11 @@ jobs:
 
   Upload-Release:
     permissions: write-all
-    if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+    if: ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.version != '') || (github.event_name == 'push' && github.ref_type == 'tag') }}
     needs: [build]
     runs-on: ubuntu-latest
     env:
-      CURRENTVERSION: ${{ github.event.inputs.version }}
+      CURRENTVERSION: ${{ github.event.inputs.version != '' && github.event.inputs.version || github.ref_name }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -354,20 +374,40 @@ jobs:
 
       - name: Check the release source
         run: |
-          if [ "${{ github.ref }}" != "refs/heads/Alpha" ]; then
-            echo "::error::Release from the Alpha branch, not ${{ github.ref }}"
-            exit 1
-          fi
-          if git rev-parse -q --verify "refs/tags/${CURRENTVERSION}" >/dev/null; then
-            echo "::error::Tag ${CURRENTVERSION} already exists"
-            exit 1
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${{ github.ref }}" != "refs/heads/Alpha" ]; then
+              echo "::error::Release from the Alpha branch, not ${{ github.ref }}"
+              exit 1
+            fi
+            if git rev-parse -q --verify "refs/tags/${CURRENTVERSION}" >/dev/null; then
+              echo "::error::Tag ${CURRENTVERSION} already exists"
+              exit 1
+            fi
+          else
+            # 推标签触发：标签本身就指向本次构建的 commit，只需要校验命名。
+            case "${CURRENTVERSION}" in
+              v[0-9]*)
+                case "${CURRENTVERSION}" in
+                  *-zero) : ;;
+                  # constant/version.go 会把内核自报版本补成 -zero 结尾，标签不带它的话
+                  # version.txt 和自报版本对不上，POST /upgrade 会一直重复下载同一个包。
+                  *) echo "::warning::${CURRENTVERSION} does not end with -zero, version.txt will not match the core's own version" ;;
+                esac
+                ;;
+              *)
+                echo "::error::Release tag must look like v1.2.3(-suffix), got ${CURRENTVERSION}"
+                exit 1
+                ;;
+            esac
           fi
 
       - name: Get the previous release tag
         run: |
-          echo "PREVERSION=$(git describe --tags --abbrev=0 --match 'v*' HEAD 2>/dev/null || true)" >> $GITHUB_ENV
+          # 排除本次要发布的标签：推标签触发时它已经指向 HEAD。
+          echo "PREVERSION=$(git describe --tags --abbrev=0 --match 'v*' --exclude "${CURRENTVERSION}" HEAD 2>/dev/null || true)" >> $GITHUB_ENV
 
       - name: Tag the built commit
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         run: |
           git config --global user.email "github-actions[bot]@users.noreply.github.com"
           git config --global user.name "github-actions[bot]"
@@ -378,6 +418,8 @@ jobs:
 
       - name: Release notes
         run: |
+          # 正式版说明优先取 .github/release/notes/<version>.md（文件名含本仓库的 -zero 后缀），
+          # 没有写好说明时再按上一个 v* 标签生成。
           notes=".github/release/notes/${CURRENTVERSION}.md"
           if [ -f "$notes" ]; then
             cp "$notes" release.md
@@ -405,8 +447,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         if: ${{ success() }}
         with:
-          tag_name: ${{ github.event.inputs.version }}
-          name: "Mihomo ${{ github.event.inputs.version }}"
+          tag_name: ${{ env.CURRENTVERSION }}
+          name: "Mihomo ${{ env.CURRENTVERSION }}"
+          prerelease: false
           files: bin/*
           body_path: release.md
 
@@ -415,6 +458,9 @@ jobs:
     permissions: write-all
     needs: [build]
     runs-on: ubuntu-latest
+    env:
+      # 正式版镜像跟着 v* 标签走：手动触发填 version 或直接推标签都算正式版。
+      RELEASE_VERSION: ${{ github.event.inputs.version != '' && github.event.inputs.version || (github.ref_type == 'tag' && github.ref_name || '') }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6
@@ -441,7 +487,7 @@ jobs:
       # Extract metadata (tags, labels) for Docker
       # https://github.com/docker/metadata-action
       - name: Extract Docker metadata
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.version == '' }}
+        if: ${{ env.RELEASE_VERSION == '' }}
         id: meta_alpha
         uses: docker/metadata-action@v6
         with:
@@ -450,16 +496,16 @@ jobs:
       # Extract metadata (tags, labels) for Docker
       # https://github.com/docker/metadata-action
       - name: Extract Docker metadata
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+        if: ${{ env.RELEASE_VERSION != '' }}
         id: meta_release
         uses: docker/metadata-action@v6
         with:
           images: '${{ env.REGISTRY }}/${{ github.repository }}'
           tags: |
-            ${{ github.event.inputs.version }}
+            ${{ env.RELEASE_VERSION }}
           flavor: |
             latest=true
-          labels: org.opencontainers.image.version=${{ github.event.inputs.version }}
+          labels: org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
       
       - name: Show files
         run: |
@@ -476,7 +522,7 @@ jobs:
       # Build and push Docker image with Buildx (don't push on PR)
       # https://github.com/docker/build-push-action
       - name: Build and push Docker image
-        if: ${{ github.event_name != 'workflow_dispatch' || github.event.inputs.version == '' }}
+        if: ${{ env.RELEASE_VERSION == '' }}
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -491,7 +537,7 @@ jobs:
           labels: ${{ steps.meta_alpha.outputs.labels }}
       
       - name: Build and push Docker image
-        if: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.version != '' }}
+        if: ${{ env.RELEASE_VERSION != '' }}
         uses: docker/build-push-action@v7
         with:
           context: .

@@ -353,6 +353,17 @@ CGO_ENABLED=0 GOARCH=amd64 \
 
 > **注意**：必须携带 `with_ebpf` 编译标签才会启用 eBPF 透明入站模块。
 
+`make` 与 Actions 使用同一套编译标签（`BUILDTAGS = with_gvisor with_ebpf`），因此 `make releases` 的产物与仓库 Release 里的一致。
+
+### 发布通道
+
+| 通道 | 触发方式 | 版本号 |
+| --- | --- | --- |
+| **正式版** | 推 `v*` 标签，或在 Actions 里手动运行 `Build` 并填写 `version` | 与上游同号并带本仓库标识，如 `v1.19.35-baka.1-zero`；产物名、包版本与 `version.txt` 都取自标签 |
+| **滚动预发布** | 手动运行 `Build` 不填 `version`（等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf`，覆盖 `Prerelease-Alpha` |
+
+日常推送分支只构建 Android arm64（供 APK 打包使用），不跑全平台。构建、包版本与自更新通道的细节见 [docs/internals.md](docs/internals.md) 的「构建与发布」。
+
 ---
 
 ## 技术细节与参考文档
