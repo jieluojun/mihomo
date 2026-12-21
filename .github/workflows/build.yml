@@ -53,6 +53,7 @@ jobs:
           CHANNEL: ${{ github.event.inputs.channel }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
 
@@ -70,14 +71,36 @@ jobs:
           fi
 
           # 直接上游最新的**正式版**内核：正式版号跟着它走，滚动版的包版本也以它为基准。
-          BaseTag="$(curl -s "https://api.github.com/repos/liuran001/mihomo/releases/latest" | jq -r '.tag_name // empty' || true)"
+          # 两个来源：releases/latest（带 token，避免 runner 共享 IP 被限流），失败再退回
+          # git ls-remote 按版本号排序取最大的 v* 标签——后者不走 REST API，不受 rate limit 影响。
+          latest_upstream_tag() {
+            local repo
+            for repo in liuran001/mihomo MetaCubeX/mihomo; do
+              local tag
+              tag="$(curl -fsSL --retry 3 --retry-delay 2 --retry-connrefused \
+                      ${GITHUB_TOKEN:+-H "Authorization: Bearer ${GITHUB_TOKEN}"} \
+                      "https://api.github.com/repos/${repo}/releases/latest" 2>/dev/null \
+                    | jq -r '.tag_name // empty' 2>/dev/null || true)"
+              if [ -n "${tag}" ]; then printf '%s' "${tag}"; return 0; fi
+            done
+            git ls-remote --tags --refs https://github.com/liuran001/mihomo.git 'refs/tags/v*' 2>/dev/null \
+              | sed 's|.*refs/tags/||' | grep -E '^v[0-9]' | sort -V | tail -1 || true
+          }
+          BaseTag="$(latest_upstream_tag)"
           if [ -z "${BaseTag}" ]; then
-            BaseTag="$(curl -s "https://api.github.com/repos/MetaCubeX/mihomo/releases/latest" | jq -r '.tag_name // empty' || true)"
-          fi
-          if [ -z "${BaseTag}" ]; then
-            echo "::error::拿不到上游最新的正式版号，先确认 https://github.com/liuran001/mihomo/releases 是否可访问"
+            echo "::error::拿不到上游最新的正式版号（releases API 与 git ls-remote 都没取到）"
             exit 1
           fi
+          # releases/latest 只应给出正式版（上游的 Prerelease-Alpha 标着 prerelease=true，
+          # 所以取不到）。哪天上游把 alpha 也当正式版发，这里会返回 Prerelease-Alpha，
+          # 拼出来就是 Prerelease-Alpha-zero 这种怪号，宁可直接停掉也别发出去。
+          case "${BaseTag}" in
+            v[0-9]*) : ;;
+            *)
+              echo "::error::上游最新的正式版号看着不对：${BaseTag}（alpha 应当标成 prerelease，不该被取到）"
+              exit 1
+              ;;
+          esac
           echo "上游最新正式版：${BaseTag}"
 
           if [ "${IS_RELEASE}" = "1" ]; then

@@ -113,6 +113,7 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 | 日常推送 | 推分支 | 同上 | 只有 `Build Android ARM64` 跑，产物留在 workflow artifact，不发 Release |
 
 - 版本号在 `prepare` job 里算一次，`build` 的矩阵 job、`Upload-Release` 与 `Docker` 都从它的 outputs 取，避免 50 个 job 各自去查上游时正好跨了一个新版本、产物名和 Release 标签对不上。
+- 上游正式版号有两个来源：带 token 的 `releases/latest`（runner 共享出口 IP，匿名调用很容易被 rate limit），取不到再退回 `git ls-remote` 按 `sort -V` 取最大的 `v*` 标签。两个来源都拿到非 `v<数字>` 开头的号（例如上游哪天把 alpha 也当成正式版发，`releases/latest` 就会返回 `Prerelease-Alpha`）时直接失败，不会拼出 `Prerelease-Alpha-zero` 这种号，也不会让滚动版的包版本基准退化成 `1.alpha...`。
 - 手动触发只有一个 `channel` choice 输入（默认 `alpha`），正式版号不手填：`release` 时取上游 `releases/latest` 拼上 `-zero`。该标签已存在时 `prepare` 直接失败（要重发就先删 Release + 标签，要发别的号就手动推 `v*` 标签），既不重复发版也不会误发。
 - 包版本（fpm 的 `-v`）：正式版取标签名去掉前导 `v`；滚动版取直接上游最新**正式版**内核的号（`liuran001/mihomo` 的 `releases/latest`，取不到才退回 `MetaCubeX/mihomo`）并把末位加一，保证排在已发布的上游内核之上，不会被包管理器判定为降级。
 - 发布说明优先读 `.github/release/notes/<version>.md`；没有该文件才用 `.github/genReleaseNote.sh` 按上一个 `v*` 标签生成（推标签触发时 `git describe` 会排除当前标签，否则会拿到自己）。上游的 Upload-Release 已经不再 force-push `Alpha→Meta`，本仓库同样没有 `Meta` 分支，只在 Alpha 上发布。
