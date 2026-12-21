@@ -78,8 +78,15 @@ jobs:
         echo "Checking redirect_server.go for dual-stack changes:"
         grep -B2 "if s.listenAddr.Is4()" redirect_server.go || echo "Dual-stack change not found"
 
-    - name: Modify the Update Link
-      run: sed -i 's|github\.com/MetaCubeX/mihomo|github.com/TanakaLun/mihomo|g' ./component/updater/update_core.go
+    - name: Check the update channel
+      # 同步上游时不要再用 sed 把下载链接改到别人的仓库：通道常量已经写在源码里
+      # （component/updater/update_core.go），这里只断言它仍指向本仓库。
+      run: |
+        if grep -qE 'github\.com/(MetaCubeX|liuran001|TanakaLun|vernesong)/mihomo/releases' component/updater/update_core.go; then
+          echo "::error::the core update channel must point at this fork, not at upstream"
+          exit 1
+        fi
+        grep -q 'github.com/jieluojun/mihomo/releases' component/updater/update_core.go
 
     - name: Update CA
       run: |
@@ -91,7 +98,13 @@ jobs:
       run: |
         BRANCH_NAME="${GITHUB_REF#refs/heads/}"
         SHORT_HASH=$(git rev-parse --short HEAD)
-        VERSION="alpha-smart-${SHORT_HASH}-ebpf"
+        # 与 build.yml 相同：推 v* 标签触发时按标签命名，日常分支推送仍是滚动版本号。
+        if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+          VERSION="${GITHUB_REF_NAME}"
+        else
+          # 带 -zero，和 constant/version.go 补出来的自报版本一致（见 build.yml 的 prepare）
+          VERSION="alpha-smart-${SHORT_HASH}-ebpf-zero"
+        fi
         VERSION="${VERSION//\//-}"
         echo "VERSION=${VERSION}" >> $GITHUB_ENV
         echo "BUILDTIME=$(date)" >> $GITHUB_ENV

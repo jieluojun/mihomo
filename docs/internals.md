@@ -98,6 +98,33 @@ eBPF 后端以 [CHIZI-0618/sing-box](https://github.com/CHIZI-0618/sing-box) 的
 
 ## 其他
 
-**内核自更新指向本分支。** `POST /upgrade` 的 alpha 通道原本从上游拉，下载到的版本不含这些改动，用了新配置项的 config 会直接启动失败。现在指向本仓库的 `Prerelease-Alpha`。
+**内核自更新指向本仓库。** `POST /upgrade` 的 release / alpha 两个通道都从本仓库取包：正式版走 `releases/latest`，滚动预发布走 `Prerelease-Alpha`，不会把带 cns / With-At 补丁的内核换成上游内核（用了新配置项的 config 也就不会换回内核后起不来）。auto 通道按版本号判断：`alpha-*` 开头走预发布，其余（`v1.19.35-baka.1-zero` 这类正式版）走 release。注意本仓库第一个正式版标签推出去之前 `releases/latest` 是 404，那时只能用 alpha 通道（滚动版默认就是）。
 
 **`cmd/tcclean`。** 通过 netlink 列出并清除指定网卡上 TC BPF filter 与 clsact qdisc 的小工具，用于 Android 上 `/system/bin/tc` 缺失、异常退出留下残留的场景。仅 Linux 可用。注意它是删除工具不是查看工具，Android 的 tethering offload 程序也挂在同一位置，误删会中断内核转发加速（netd 重启后会重建）。
+
+## 构建与发布
+
+版本号有两条来源，与上游 (liuran001/mihomo `4174f46`、`49d65c0`) 的发布方式一致，本仓库额外带 `-zero` 标识：
+
+| 通道 | 触发方式 | `VERSION` | 产物 |
+| --- | --- | --- | --- |
+| 正式版 | 手动运行 Build 把 `channel` 选成 `release`（版本号自动推导），或推 `v*` 标签 | 取标签 / 上游正式版 + `-zero` | GitHub Release（deb / rpm / pkg.tar.zst / zip + `checksums.txt` + `version.txt` + `toolchain.tar.gz` + `vendor.tar.gz`）、ghcr `:<版本>` 与 `:latest` |
+| 滚动预发布 | 手动运行 Build 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf-zero` | 覆盖 `Prerelease-Alpha`、ghcr `:Alpha` |
+| 日常推送 | 推分支 | 同上 | 只有 `Build Android ARM64` 跑，产物留在 workflow artifact，不发 Release |
+
+- 版本号在 `prepare` job 里算一次，`build` 的矩阵 job、`Upload-Release` 与 `Docker` 都从它的 outputs 取，避免 50 个 job 各自去查上游时正好跨了一个新版本、产物名和 Release 标签对不上。
+- 上游正式版号有两个来源：带 token 的 `releases/latest`（runner 共享出口 IP，匿名调用很容易被 rate limit），取不到再退回 `git ls-remote` 按 `sort -V` 取最大的 `v*` 标签。两个来源都拿到非 `v<数字>` 开头的号（例如上游哪天把 alpha 也当成正式版发，`releases/latest` 就会返回 `Prerelease-Alpha`）时直接失败，不会拼出 `Prerelease-Alpha-zero` 这种号，也不会让滚动版的包版本基准退化成 `1.alpha...`。
+- 手动触发只有一个 `channel` choice 输入（默认 `alpha`），正式版号不手填：`release` 时取上游 `releases/latest` 拼上 `-zero`。该标签已存在时 `prepare` 直接失败（要重发就先删 Release + 标签，要发别的号就手动推 `v*` 标签），既不重复发版也不会误发。
+- 包版本（fpm 的 `-v`）：正式版取标签名去掉前导 `v`；滚动版取直接上游最新**正式版**内核的号（`liuran001/mihomo` 的 `releases/latest`，取不到才退回 `MetaCubeX/mihomo`）并把末位加一，保证排在已发布的上游内核之上，不会被包管理器判定为降级。
+- 发布说明优先读 `.github/release/notes/<version>.md`；没有该文件才用 `.github/genReleaseNote.sh` 按上一个 `v*` 标签生成（推标签触发时 `git describe` 会排除当前标签，否则会拿到自己）。上游的 Upload-Release 已经不再 force-push `Alpha→Meta`，本仓库同样没有 `Meta` 分支，只在 Alpha 上发布。
+- 版本号必须以 `-zero` 结尾：`constant/version.go` 的 `init()` 会把编译进去的版本规整成以 `-zero` 收尾，而 `version.txt`、产物文件名都取自 `VERSION`，`POST /upgrade` 又是拿 `version.txt` 去拼下载文件名的（`docker/file-name.sh` 同理）。三者不同源时自更新永远比不出「已是最新」，会反复重装同一个包。所以 `build.yml`、`Makefile`、`androidarm64.yml` 里的 `alpha-smart-<短哈希>-ebpf` 都写成带 `-zero` 结尾，正式版号则是「上游正式版 + `-zero`」（`channel=release` 自动推导时天然满足）。手动推的标签不带 `-zero` 时 `prepare` 会给 warning，让发布者自己决定。
+  副作用：滚动版的 deb/rpm 版本从 `1.19.36.alpha.smart-<sha>-ebpf-smart` 变成 `...-ebpf-zero-smart`，按 dpkg 的比较规则 `-` 排在字母前，仍然高于旧包，不会被判降级。
+- 编译标签：发布产物在 Linux / Android 上带 `with_ebpf`，`Makefile` 的 `BUILDTAGS` 与 `build.yml` 一致（eBPF 实现全部在 `with_ebpf && (linux || android)` 之下，别的平台加不加这个标签拿到的都是同一份 stub），所以本地 `make releases` 不会再漏掉 eBPF 入站。
+- 同步上游之后要检查 `component/updater/update_core.go` 的通道常量：`androidarm64.yml` 里原来那句 `sed`（把下载链接改到别的仓库）已经换成断言，跑构建时通道若被换回上游就会直接失败。
+
+**发一个正式版的最小步骤：**
+
+1. 同步上游到本仓库 `Alpha`，并确认要发的这个号对应的是哪个上游提交：上游的 `Alpha` 通常比它的正式版标签更新，直接合 `Alpha` 再发 `v<上游正式版>-zero` 的话，这个「正式版」里其实含着上游还没发出去的改动。要严格按号对应，就只 merge 到上游那个 `v*` 标签的提交（`git merge upstream/vX.Y.Z-baka.N`）再打本仓库的标签。
+2. 写好 `.github/release/notes/v<上游号>-zero.md`（没有该文件就退回按上一个 `v*` 标签生成，第一次发布时上一个标签还不存在，会直接失败）。
+3. 手动运行 Build 把 `channel` 选成 `release` 就行，版本号是推导出来的（`<上游正式版>-zero`），由 workflow 打标签；要发别的号才需要自己 `git tag` + `git push origin v<号>`。
+4. 构建完成后核对：Release 里的 `version.txt`、`mihomo -v`、deb/rpm 的版本号三者一致；`checksums.txt` 覆盖全部产物。

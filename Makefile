@@ -1,8 +1,14 @@
 NAME=mihomo
 BINDIR=bin
 BRANCH=$(shell git branch --show-current)
-ifeq ($(BRANCH),Alpha)
-VERSION=alpha-smart-$(shell git rev-parse --short HEAD)-ebpf
+# HEAD 上有正式版标签时直接用它命名，和 .github/workflows/build.yml 一致
+# （本仓库的正式版在上游版本号后带 -zero，如 v1.19.35-baka.1-zero）。
+HEAD_TAG=$(shell git describe --tags --exact-match --match 'v*' HEAD 2>/dev/null)
+ifneq ($(HEAD_TAG),)
+VERSION=$(HEAD_TAG)
+else ifeq ($(BRANCH),Alpha)
+# -zero 与 constant/version.go 里 init() 补出来的自报版本保持一致
+VERSION=alpha-smart-$(shell git rev-parse --short HEAD)-ebpf-zero
 else ifeq ($(BRANCH),Beta)
 VERSION=beta-$(shell git rev-parse --short HEAD)
 else ifeq ($(BRANCH),)
@@ -12,7 +18,11 @@ VERSION=TanakaLun-$(shell git rev-parse --short HEAD)
 endif
 
 BUILDTIME=$(shell date -u)
-GOBUILD=CGO_ENABLED=0 go build -tags with_gvisor -trimpath -ldflags '-X "github.com/metacubex/mihomo/constant.Version=$(VERSION)" \
+# 发布产物一律带 with_ebpf，与 Actions 里的 BUILDTAGS 保持一致：eBPF 的实现全部收在
+# `with_ebpf && (linux || android)` 之下，其它平台加不加这个标签拿到的都是同一份 stub。
+# 预编译的 BPF 对象已经提交进仓库，所以不需要 clang/NDK，也不需要开 CGO。
+BUILDTAGS=with_gvisor with_ebpf
+GOBUILD=CGO_ENABLED=0 go build -tags "$(BUILDTAGS)" -trimpath -ldflags '-X "github.com/metacubex/mihomo/constant.Version=$(VERSION)" \
 		-X "github.com/metacubex/mihomo/constant.BuildTime=$(BUILDTIME)" \
 		-w -s -buildid='
 

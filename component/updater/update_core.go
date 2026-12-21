@@ -23,16 +23,22 @@ import (
 	"github.com/metacubex/http"
 )
 
-const withAtLatestURL = "https://github.com/jieluojun/mihomo/releases/download/Prerelease-Alpha/"
-
 const (
-	// All channels intentionally use this fork's rolling release. The upstream
-	// updater assets do not contain the With-At patch and would replace this
-	// customized core with an upstream binary from the external panel.
-	baseReleaseURL    = withAtLatestURL
-	versionReleaseURL = withAtLatestURL + "version.txt"
-	baseAlphaURL      = withAtLatestURL
-	versionAlphaURL   = withAtLatestURL + "version.txt"
+	// Both channels serve this fork's own releases, never upstream's: the
+	// upstream assets do not carry the With-At / cns patches and would replace
+	// this customized core with an upstream binary from the external panel.
+	//
+	// Following upstream's release flow (liuran001 49d65c0), the release
+	// channel now tracks this repository's first *official* tag rather than
+	// the rolling Prerelease-Alpha, so a core installed from a v*-zero release
+	// upgrades to the next official one instead of being pulled back onto the
+	// rolling build. Until that tag exists releases/latest 404s -- ask for
+	// channel=alpha (or leave it auto, which picks alpha for "alpha-*"
+	// versions) until the first official release is out.
+	baseReleaseURL    = "https://github.com/jieluojun/mihomo/releases/latest/download/"
+	versionReleaseURL = baseReleaseURL + "version.txt"
+	baseAlphaURL      = "https://github.com/jieluojun/mihomo/releases/download/Prerelease-Alpha/"
+	versionAlphaURL   = baseAlphaURL + "version.txt"
 
 	// MaxPackageFileSize is a maximum package file length in bytes. The largest
 	// package whose size is limited by this constant currently has the size of
