@@ -359,10 +359,10 @@ CGO_ENABLED=0 GOARCH=amd64 \
 
 | 通道 | 触发方式 | 版本号 |
 | --- | --- | --- |
-| **正式版** | 推 `v*` 标签，或手动运行 `Build` 并把 `channel` 选成 `release`（同时填 `version`） | 与上游同号并带本仓库标识，如 `v1.19.35-baka.1-zero`；产物名、包版本与 `version.txt` 都取自标签 |
-| **滚动预发布** | 手动运行 `Build` 保持 `channel=alpha`（等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf`，覆盖 `Prerelease-Alpha` |
+| **正式版** | 手动运行 `Build` 把 `channel` 选成 `release`（版本号自动取上游最新正式版 + `-zero`，不用手填），或直接推一个 `v*` 标签 | `v1.19.35-baka.1-zero` 这样与上游同号、带本仓库标识的号；产物名、包版本与 `version.txt` 全部一致 |
+| **滚动预发布** | 手动运行 `Build` 保持 `channel=alpha`（默认，等价于上游推送 Alpha） | `alpha-smart-<短哈希>-ebpf`，覆盖 `Prerelease-Alpha` |
 
-手动触发的通道是显式选择的，不靠 `version` 填没填推断：`channel=alpha` 却填了 `version`、或 `channel=release` 没填 `version`，都会在构建刚开始就报错停下，不会白跑一遍全平台。
+手动触发只有一个通道选项：正式版号由 workflow 现查上游最新正式版推导，填不出也填不了。要发别的号（跳号、重发同一版）就走推标签那条路，`v*` 标签同样会触发完整发布流程。
 
 日常推送分支只构建 Android arm64（供 APK 打包使用），不跑全平台。构建、包版本与自更新通道的细节见 [docs/internals.md](docs/internals.md) 的「构建与发布」。
 
