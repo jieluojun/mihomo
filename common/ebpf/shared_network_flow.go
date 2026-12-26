@@ -251,20 +251,24 @@ func (b *SharedNetworkBackend) ReleaseFlow(flow *SharedNetworkFlowHandle) error 
 	if !b.releaseFlowReferenceLocked(*flow) {
 		return nil
 	}
-	if flow.originalKey.Protocol == ProtocolTCP {
-		b.deferTCPFlowReleaseLocked(*flow, time.Now())
-		return nil
-	}
-	_, err := b.deleteFlowGenerationLocked(*flow)
-	return err
+	b.deferFlowReleaseLocked(*flow, time.Now())
+	return nil
 }
 
-func (b *SharedNetworkBackend) deferTCPFlowReleaseLocked(flow SharedNetworkFlowHandle, now time.Time) {
+// sharedFlowRelease is a released flow waiting out its grace. releasedNS is on
+// the clock of the kernel's last_seen_ns; a later last_seen_ns means the client
+// used the flow again.
+type sharedFlowRelease struct {
+	deadline   time.Time
+	releasedNS uint64
+}
+
+func (b *SharedNetworkBackend) deferFlowReleaseLocked(flow SharedNetworkFlowHandle, now time.Time) {
 	if b.flowReleases == nil {
-		b.flowReleases = make(map[SharedNetworkFlowHandle]time.Time)
+		b.flowReleases = make(map[SharedNetworkFlowHandle]sharedFlowRelease)
 	}
-	deadline := now.Add(sharedNetworkTCPReleaseGrace)
-	b.flowReleases[flow] = deadline
+	deadline := now.Add(sharedNetworkReleaseGrace)
+	b.flowReleases[flow] = sharedFlowRelease{deadline: deadline, releasedNS: monotonicNowNS()}
 	if b.flowReleaseDeadline.IsZero() || deadline.Before(b.flowReleaseDeadline) {
 		b.flowReleaseDeadline = deadline
 		// The janitor already has a timer for the earliest release. Later
@@ -280,14 +284,14 @@ func (b *SharedNetworkBackend) signalFlowWake() {
 	}
 }
 
-func (b *SharedNetworkBackend) TCPFlowWake() <-chan struct{} {
+func (b *SharedNetworkBackend) FlowWake() <-chan struct{} {
 	if b == nil {
 		return nil
 	}
 	return b.flowWake
 }
 
-func (b *SharedNetworkBackend) NextTCPFlowReleaseDelay(now time.Time) (time.Duration, bool) {
+func (b *SharedNetworkBackend) NextFlowReleaseDelay(now time.Time) (time.Duration, bool) {
 	if b == nil {
 		return 0, false
 	}
@@ -312,6 +316,26 @@ func (b *SharedNetworkBackend) validateFlowGenerationLocked(flow SharedNetworkFl
 		return E.Cause(unix.ENOENT, "shared-network flow generation changed")
 	}
 	return nil
+}
+
+// deleteReleasedFlowLocked deletes a flow whose grace expired, unless the client
+// used it again since the release. That connection only takes a reference when
+// it is accepted; deleting the flow before that would lose its original
+// destination. A flow nobody takes is left to SweepOrphanedFlows.
+func (b *SharedNetworkBackend) deleteReleasedFlowLocked(flow SharedNetworkFlowHandle, releasedNS uint64) (bool, error) {
+	var current sharedNetworkTokenValue
+	err := lookupMap(
+		int(b.runtime.flow_by_original_map_fd),
+		unsafe.Pointer(&flow.originalKey),
+		unsafe.Pointer(&current),
+	)
+	if err != nil && !errors.Is(err, unix.ENOENT) {
+		return false, err
+	}
+	if err == nil && current.Generation == flow.generation && current.LastSeenNS > releasedNS {
+		return false, nil
+	}
+	return b.deleteFlowGenerationLocked(flow)
 }
 
 func (b *SharedNetworkBackend) deleteFlowGenerationLocked(flow SharedNetworkFlowHandle) (bool, error) {
@@ -371,7 +395,7 @@ func (b *SharedNetworkBackend) retainFlowLocked(flow SharedNetworkFlowHandle) {
 	}
 }
 
-func (b *SharedNetworkBackend) FlushReleasedTCPFlows(now time.Time, budget uint32) (uint32, error) {
+func (b *SharedNetworkBackend) FlushReleasedFlows(now time.Time, budget uint32) (uint32, error) {
 	if b == nil {
 		return 0, errBackendClosed
 	}
@@ -390,7 +414,8 @@ func (b *SharedNetworkBackend) FlushReleasedTCPFlows(now time.Time, budget uint3
 	var flushErr error
 	var earliest time.Time
 	budgetExhausted := false
-	for flow, deadline := range b.flowReleases {
+	for flow, release := range b.flowReleases {
+		deadline := release.deadline
 		if processed >= budget {
 			budgetExhausted = true
 			break
@@ -407,7 +432,7 @@ func (b *SharedNetworkBackend) FlushReleasedTCPFlows(now time.Time, budget uint3
 			continue
 		}
 		delete(b.flowReleases, flow)
-		flowRemoved, err := b.deleteFlowGenerationLocked(flow)
+		flowRemoved, err := b.deleteReleasedFlowLocked(flow, release.releasedNS)
 		if err != nil {
 			flushErr = E.Errors(flushErr, err)
 			continue
